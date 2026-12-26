@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,27 +34,8 @@ fun Clock(prefs: Prefs, scale: Float = 1f) {
     val color = listOf(Color.White, MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.tertiary, Color(0xFFFFD166))[prefs.color.toInt()]
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
-    val weight = prefs.weight.toInt()
-    // контуры цифр растягиваются под нужную высоту и режут стекло по форме
-    val shape = remember(time, weight) {
-        val paint = android.graphics.Paint().apply {
-            textSize = 1000f
-            typeface = android.graphics.Typeface.create(android.graphics.Typeface.create(
-                "sans-serif-condensed", android.graphics.Typeface.NORMAL), weight, false)
-        }
-        val source = android.graphics.Path()
-        paint.getTextPath(time, 0, time.length, 0f, 0f, source)
-        val bounds = android.graphics.RectF()
-        source.computeBounds(bounds, true)
-        GenericShape { size, _ ->
-            val matrix = android.graphics.Matrix()
-            matrix.setRectToRect(bounds, android.graphics.RectF(0f, 0f, size.width, size.height),
-                android.graphics.Matrix.ScaleToFit.FILL)
-            val path = android.graphics.Path(source)
-            path.transform(matrix)
-            addPath(path.asComposePath())
-        }
-    }
+    val weight = prefs.weight
+    val shape = remember(time, weight) { digitsShape(time, weight) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(SimpleDateFormat("EE d MMM", Locale.getDefault()).format(now), color = Color.White,
             fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -81,34 +64,104 @@ fun LockScreen(prefs: Prefs, unlock: () -> Unit) {
     }
 }
 
+val shapeNames = listOf("Круг", "Квадрат", "Солнце", "Печенька", "Цветок", "Клевер", "Арка")
+
+fun wavy(waves: Int, depth: Float) = GenericShape { size, _ ->
+    for (i in 0..180) {
+        val a = i * 2 * Math.PI / 180
+        val r = 1 - depth + depth * kotlin.math.cos(a * waves)
+        val x = (size.width / 2 * (1 + r * kotlin.math.cos(a))).toFloat()
+        val y = (size.height / 2 * (1 + r * kotlin.math.sin(a))).toFloat()
+        if (i == 0) moveTo(x, y) else lineTo(x, y)
+    }
+    close()
+}
+
+val iconShapes: List<Shape> = listOf(CircleShape, RoundedCornerShape(30), wavy(8, .06f), wavy(12, .04f),
+    wavy(8, .12f), wavy(4, .12f), RoundedCornerShape(50, 50, 18, 18))
+
+val colorNames = listOf("Оригинал", "Material You", "Зелёные", "Синие", "Розовые", "Оранжевые", "Разные")
+private val tones = listOf(Color(0xFF0D3B1E) to Color(0xFFB8F2C0), Color(0xFF0A2A5E) to Color(0xFFBBD6FF),
+    Color(0xFF5C1138) to Color(0xFFFFC6E0), Color(0xFF5A2A00) to Color(0xFFFFD3A6))
+
 @Composable
-fun AppIcon(app: App) {
+fun IconImage(app: App, prefs: Prefs, size: Dp) {
+    val style = prefs.iconColor.toInt()
+    val (dark, light) = when (style) {
+        1 -> MaterialTheme.colorScheme.onPrimaryContainer.let { MaterialTheme.colorScheme.primaryContainer to it }
+        6 -> tones[app.name.hashCode().mod(tones.size)]
+        else -> tones[(style - 2).coerceIn(0, 3)]
+    }
+    // для Material You тёмная тема: тёмная подложка, светлый значок
+    val plate = if (style == 1) dark else light
+    val ink = if (style == 1) light else dark
+    Box(Modifier.size(size).clip(iconShapes[prefs.iconShape.toInt()]).background(plate)) {
+        val mono = app.mono
+        if (style != 0 && mono != null) Image(mono, app.name, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(ink))
+        else Image(app.icon, app.name, Modifier.fillMaxSize(), colorFilter = if (style == 0) null else duotone(dark, light))
+    }
+}
+
+private fun duotone(from: Color, to: Color): ColorFilter {
+    fun row(a: Float, b: Float) = floatArrayOf((b - a) * .299f, (b - a) * .587f, (b - a) * .114f, 0f, a * 255)
+    return ColorFilter.colorMatrix(ColorMatrix(row(from.red, to.red) + row(from.green, to.green) +
+        row(from.blue, to.blue) + floatArrayOf(0f, 0f, 0f, 1f, 0f)))
+}
+
+@Composable
+fun AppIcon(app: App, prefs: Prefs) {
     val context = LocalContext.current
     Column(Modifier.clickable { launch(context, app) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Image(app.icon, app.name, Modifier.size(56.dp).clip(CircleShape))
+        IconImage(app, prefs, 58.dp)
         Text(app.name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun IconSettings(prefs: Prefs) {
+    Text("Форма иконок")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        iconShapes.forEachIndexed { i, shape ->
+            Column(Modifier.clickable { prefs.iconShape = i.toFloat() }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(56.dp).clip(shape).background(
+                    if (prefs.iconShape.toInt() == i) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceVariant))
+                Text(shapeNames[i], fontSize = 12.sp)
+            }
+        }
+    }
+    Text("Цвет иконок")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        colorNames.forEachIndexed { i, n ->
+            FilterChip(prefs.iconColor.toInt() == i, { prefs.iconColor = i.toFloat() }, { Text(n) })
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Home(prefs: Prefs, apps: List<App>, open: (Page) -> Unit) {
+fun Home(prefs: Prefs, apps: List<App>, open: (Page) -> Unit, hasWidgets: Boolean,
+         addWidget: () -> Unit, clearWidgets: () -> Unit, widgets: @Composable () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
     var drag by remember { mutableFloatStateOf(0f) }
     Column(Modifier.fillMaxSize()
-        .pointerInput(Unit) { detectTapGestures(onLongPress = { open(Page.Settings) }) }
+        .pointerInput(Unit) { detectTapGestures(onLongPress = { menu = true }, onTap = { menu = false }) }
         .pointerInput(Unit) {
             detectVerticalDragGestures(onDragStart = { drag = 0f }, onDragEnd = { if (drag < -120) open(Page.Drawer) }) { _, d -> drag += d }
         }
         .systemBarsPadding().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Clock(prefs)
-        Spacer(Modifier.weight(1f))
-        Text("Вверх: приложения. Долгое нажатие: настройки", color = Color.White, fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
+        if (menu) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({ menu = false; open(Page.Settings) }) { Text("Настройки") }
+            Button({ menu = false; addWidget() }) { Text("Виджеты") }
+            if (hasWidgets) TextButton({ menu = false; clearWidgets() }) { Text("Убрать", color = Color.White) }
+        }
+        Clock(prefs, if (hasWidgets) .65f else 1f)
+        Column(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp).clipToBounds()) { widgets() }
         Glass(prefs, Modifier.fillMaxWidth(), 36.dp) {
             Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 apps.sortedByDescending { a ->
                     listOf("dialer", "messag", "chrome", "camera").any { it in a.component.packageName }
-                }.take(4).forEach { Box(Modifier.weight(1f), Alignment.Center) { AppIcon(it) } }
+                }.take(4).forEach { Box(Modifier.weight(1f), Alignment.Center) { AppIcon(it, prefs) } }
             }
         }
     }
@@ -121,7 +174,7 @@ fun Drawer(prefs: Prefs, apps: List<App>, close: () -> Unit) {
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Поиск") }, singleLine = true)
             LazyVerticalGrid(GridCells.Fixed(4), Modifier.weight(1f).padding(top = 12.dp)) {
-                items(apps.filter { it.name.contains(query, true) }) { AppIcon(it) }
+                items(apps.filter { it.name.contains(query, true) }) { AppIcon(it, prefs) }
             }
             TextButton(close, Modifier.align(Alignment.CenterHorizontally)) { Text("Закрыть") }
         }
@@ -150,6 +203,7 @@ fun Settings(prefs: Prefs, onLock: () -> Unit) {
             }
             Button({ picker.launch(arrayOf("image/*")) }) { Text("Выбрать своё фото") }
             Setting("Размытие стекла", prefs.blur, 4f..50f) { prefs.blur = it }
+            IconSettings(prefs)
             Text("Свои часы")
             Box(Modifier.fillMaxWidth(), Alignment.Center) { Glass(prefs, Modifier.fillMaxWidth()) {
                 Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) { Clock(prefs, .5f) }
@@ -218,4 +272,76 @@ fun PinSettings(prefs: Prefs) {
             keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword))
     Button({ prefs.savePin(value); value = "" }, enabled = value.length == 4) { Text("Сохранить PIN") }
     if (prefs.pin != null) TextButton({ prefs.savePin(null) }) { Text("Убрать PIN") }
+}
+
+fun digitsShape(time: String, weight: Float) = GenericShape { size, _ ->
+    val stroke = size.width * (0.028f + weight / 900f * 0.035f)
+    val gap = size.width * 0.04f
+    val colon = stroke
+    val w = (size.width - colon - gap * 4) / 4
+    val lines = android.graphics.Path()
+    val dots = android.graphics.Path()
+    var x = 0f
+    time.forEach { c ->
+        if (c == ':') {
+            dots.addCircle(x + colon / 2, size.height * .36f, colon / 2, android.graphics.Path.Direction.CW)
+            dots.addCircle(x + colon / 2, size.height * .64f, colon / 2, android.graphics.Path.Direction.CW)
+            x += colon + gap
+        } else {
+            val l = x + stroke / 2; val r = x + w - stroke / 2; val m = (l + r) / 2
+            val t = stroke / 2; val b = size.height - stroke / 2; val h = size.height / 2
+            val k = (r - l) / 2
+            fun move(px: Float, py: Float) = lines.moveTo(px, py)
+            fun line(px: Float, py: Float) = lines.lineTo(px, py)
+            fun arc(top: Float, bottom: Float, start: Float, sweep: Float, jump: Boolean = false) =
+                lines.arcTo(l, top, r, bottom, start, sweep, jump)
+            when (c) {
+                '0' -> lines.addRoundRect(l, t, r, b, k, k, android.graphics.Path.Direction.CW)
+                '1' -> { move(l, t + k); line(m + k / 2, t); line(m + k / 2, b) }
+                '2' -> { arc(t, t + 2 * k, 180f, 210f, true); line(l, b); line(r, b) }
+                '3' -> { arc(t, h, 200f, 250f, true); arc(h, b, 270f, 250f) }
+                '4' -> { move(r, h * 1.3f); line(l, h * 1.3f); line(r - k / 2, t); line(r - k / 2, b) }
+                '5' -> { move(r, t); line(l, t); line(l, h); line(m, h - k / 2)
+                    arc(h - k / 2, b, 270f, 90f); arc(h - k / 2, b, 0f, 160f) }
+                '6' -> { move(r, t + k / 2); arc(t, t + 2 * k, 330f, -150f); line(l, b - k)
+                    lines.addOval(l, b - 2 * k, r, b, android.graphics.Path.Direction.CW) }
+                '7' -> { move(l, t); line(r, t); line(m - k / 3, b) }
+                '8' -> { lines.addRoundRect(l, t, r, h, k, k, android.graphics.Path.Direction.CW)
+                    lines.addRoundRect(l, h, r, b, k, k, android.graphics.Path.Direction.CW) }
+                '9' -> { lines.addOval(l, t, r, t + 2 * k, android.graphics.Path.Direction.CW)
+                    move(r, t + k); line(r, b - k); arc(b - 2 * k, b, 0f, 150f) }
+            }
+            x += w + gap
+        }
+    }
+    val outline = android.graphics.Path()
+    android.graphics.Paint().apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = stroke
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }.getFillPath(lines, outline)
+    outline.fillType = android.graphics.Path.FillType.WINDING
+    addPath(outline.asComposePath())
+    addPath(dots.asComposePath())
+}
+
+@Composable
+fun Welcome(done: () -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    val pages = listOf(
+        "Привет!" to "Это Glass Launcher: стеклянные панели, цвета Material You, свои обои и часы.",
+        "Жесты" to "Смахните вверх, чтобы открыть приложения. Зажмите экран: слева сверху появятся кнопки настроек и виджетов.",
+        "Настройки" to "Там обои и фото, размытие, высота, толщина и цвет часов, PIN и выбор лаунчера по умолчанию.")
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(32.dp), verticalArrangement = Arrangement.Center) {
+            Text(pages[step].first, style = MaterialTheme.typography.displaySmall)
+            Spacer(Modifier.height(16.dp))
+            Text(pages[step].second, fontSize = 18.sp)
+            Spacer(Modifier.height(32.dp))
+            Button({ if (step < 2) step++ else done() }, Modifier.fillMaxWidth()) {
+                Text(if (step < 2) "Дальше" else "Начать")
+            }
+        }
+    }
 }
