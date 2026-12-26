@@ -1,0 +1,76 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Folders
+        run: |
+          P=app/src/main/java/com/example/glass
+          mkdir -p $P
+          mv Data.kt Glass.kt MainActivity.kt Screens.kt $P/
+          mv AndroidManifest.xml app/src/main/
+          rm -f *.gradle.kts
+          cat > settings.gradle.kts <<'E'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include(":app")
+          E
+          cat > build.gradle.kts <<'E'
+          plugins {
+            id("com.android.application") version "8.7.3" apply false
+            id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+            id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          E
+          cat > app/build.gradle.kts <<'E'
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+            id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+            namespace = "com.example.glass"
+            compileSdk = 35
+            defaultConfig {
+              applicationId = "com.example.glass"
+              minSdk = 31
+              targetSdk = 35
+              versionCode = ${{ github.run_number }}
+              versionName = "0.${{ github.run_number }}"
+            }
+            buildFeatures { compose = true }
+            lint { checkReleaseBuilds = false }
+            buildTypes {
+              getByName("release") {
+                isMinifyEnabled = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+                signingConfig = signingConfigs.getByName("debug")
+              }
+            }
+            compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+            implementation("androidx.compose.material3:material3")
+            implementation("androidx.activity:activity-compose:1.9.3")
+            implementation("androidx.core:core-ktx:1.15.0")
+          }
+          E
+          echo "android.useAndroidX=true" > gradle.properties
+          echo "org.gradle.jvmargs=-Xmx2g" >> gradle.properties
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
+      - run: gradle assembleRelease
+      - run: gh release create "v${{ github.run_number }}" app/build/outputs/apk/release/app-release.apk --title "Glass Launcher ${{ github.run_number }}" --target "${{ github.sha }}"
+        env:
+          GH_TOKEN: ${{ github.token }} 
