@@ -1,5 +1,14 @@
 package com.example.glass
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,8 +38,9 @@ import java.util.*
 
 @Composable
 fun Clock(prefs: Prefs, scale: Float = 1f) {
-    var now by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) { while (true) { now = Date(); delay(1000) } }
+    var minute by remember { mutableLongStateOf(System.currentTimeMillis() / 60000) }
+    LaunchedEffect(Unit) { while (true) { minute = System.currentTimeMillis() / 60000; delay(1000) } }
+    val now = Date(minute * 60000)
     val color = listOf(Color.White, MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.tertiary, Color(0xFFFFD166))[prefs.color.toInt()]
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
@@ -108,12 +118,44 @@ private fun duotone(from: Color, to: Color): ColorFilter {
         row(from.blue, to.blue) + floatArrayOf(0f, 0f, 0f, 1f, 0f)))
 }
 
+// приложение, которое сейчас открывается, и центр его иконки
+var launching by mutableStateOf<Pair<App, Offset>?>(null)
+
 @Composable
 fun AppIcon(app: App, prefs: Prefs) {
-    val context = LocalContext.current
-    Column(Modifier.clickable { launch(context, app) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        IconImage(app, prefs, 58.dp)
+    var center by remember { mutableStateOf(Offset.Zero) }
+    Column(Modifier.clickable { if (launching == null) launching = app to center }.padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.onGloballyPositioned { center = it.boundsInRoot().center }) { IconImage(app, prefs, 58.dp) }
         Text(app.name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun LaunchAnimation(prefs: Prefs) {
+    val (app, from) = launching ?: return
+    val context = LocalContext.current
+    val progress = remember { Animatable(0f) }
+    var screen by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(app) {
+        progress.animateTo(1f, tween((650 / prefs.speed).toInt(), easing = FastOutSlowInEasing))
+        launch(context, app)
+        delay(500)
+        launching = null
+    }
+    Box(Modifier.fillMaxSize().onSizeChanged { screen = it }
+        .pointerInput(Unit) { detectTapGestures { } }
+        .drawBehind { drawRect(Color.Black.copy(alpha = .75f * progress.value)) }) {
+        Box(Modifier.graphicsLayer {
+            val p = progress.value
+            // из места нажатия в центр экрана, с оборотом и приближением
+            translationX = from.x + (screen.width / 2f - from.x) * p - size.width / 2
+            translationY = from.y + (screen.height / 2f - from.y) * p - size.height / 2
+            scaleX = 1f + 3f * p
+            scaleY = scaleX
+            rotationZ = 360f * p
+            alpha = if (screen == IntSize.Zero) 0f else 1f
+        }) { IconImage(app, prefs, 58.dp) }
     }
 }
 
@@ -203,6 +245,8 @@ fun Settings(prefs: Prefs, onLock: () -> Unit) {
             }
             Button({ picker.launch(arrayOf("image/*")) }) { Text("Выбрать своё фото") }
             Setting("Размытие стекла", prefs.blur, 4f..50f) { prefs.blur = it }
+            Text("Скорость анимаций: ×%.1f".format(prefs.speed))
+            Slider(prefs.speed, { prefs.speed = it }, valueRange = .5f..2.5f)
             IconSettings(prefs)
             Text("Свои часы")
             Box(Modifier.fillMaxWidth(), Alignment.Center) { Glass(prefs, Modifier.fillMaxWidth()) {
